@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   HttpCode,
+  Inject,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -10,6 +11,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import type * as Ably from 'ably';
 import { AuthenticatedGuard } from '../../common/guards/authenticated.guard';
 import { JoiValidationPipe } from '../../common/pipes/joi-validation.pipe';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
@@ -22,6 +24,8 @@ import {
   ChatUser,
 } from './chat.service';
 import { ChatService } from './chat.service';
+import { ChatRealtimeService } from './chat.realtime';
+import { CHAT_REALTIME } from './chat.tokens';
 import { searchUsersSchema, SearchUsersDto } from './dto/search-users.dto';
 import { startConversationSchema, StartConversationDto } from './dto/start-conversation.dto';
 import { sendMessageSchema, SendMessageDto } from './dto/send-message.dto';
@@ -38,7 +42,20 @@ import { queryChatSchema, QueryChatDto } from './dto/query-chat.dto';
 @Controller('chat')
 @UseGuards(AuthenticatedGuard)
 export class ChatController {
-  constructor(private readonly chat: ChatService) {}
+  constructor(
+    private readonly chat: ChatService,
+    @Inject(CHAT_REALTIME) private readonly realtime: ChatRealtimeService,
+  ) {}
+
+  /**
+   * Signed Ably token request for the caller's own user channel. The browser
+   * hands this to the Ably Realtime client; it is scoped to `user:{id}` with
+   * subscribe-only capability and is refreshed automatically by Ably.
+   */
+  @Get('realtime-token')
+  realtimeToken(@CurrentUser() user: AuthenticatedUser): Promise<Ably.TokenRequest> {
+    return this.realtime.createTokenRequest(user.id);
+  }
 
   /** People search by unique username → jump targets for existing threads. */
   @Get('users')

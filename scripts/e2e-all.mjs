@@ -24,7 +24,7 @@ const phases = [
   ['components — CRUD/pagination/search/language-filter/verbatim/cascade/isolation', 'e2e-components.mjs'],
   ['search — @scopes + global/union/data-code-match/limits/isolation', 'e2e-search.mjs'],
   ['profile — nickname auto-gen/claim/409/rotate + live counts partitioning', 'e2e-profile.mjs'],
-  ['chat — username search/conversations/messages/pagination/read/isolation + WS', 'e2e-chat.mjs'],
+  ['chat — username search/conversations/messages/pagination/read/isolation + Ably', 'e2e-chat.mjs'],
   ['posts — publish/share/votes/feed/search/sort/filter/cascade/isolation', 'e2e-posts.mjs'],
 ];
 

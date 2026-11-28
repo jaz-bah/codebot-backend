@@ -1,6 +1,6 @@
 # Render Blueprint — deploy with "New → Blueprint" after selecting this repo.
-# A long-running Node web service (NOT serverless): the backend owns a
-# Socket.IO gateway, which requires persistent connections.
+# Optional long-running Node web service. Chat realtime now uses Ably
+# (serverless-safe); this blueprint is only needed for a persistent host.
 
 services:
   - type: web
@@ -65,4 +65,7 @@ services:
         value: "100"
       # Optional — derived from BETTER_AUTH_SECRET when unset
       - key: SETTINGS_ENCRYPTION_KEY
+        sync: false
+      # Ably realtime chat (optional — leave blank to disable realtime)
+      - key: ABLY_API_KEY
         sync: false

@@ -1,6 +1,7 @@
 /**
- * Chat E2E — scripted HTTP + Socket.IO checks against a running server.
+ * Chat E2E — scripted HTTP + Ably realtime checks against a running server.
  * Requires: server booted (npm start / start:dev) + .mail-capture.jsonl dev mode.
+ * Realtime steps run only when ABLY_API_KEY is set; HTTP steps always run.
  *
  *  1. signup A & B WITH usernames → verified session cookies
  *  2. anon access → 401
@@ -12,14 +13,14 @@
  *  7. message pagination (newest first envelope)
  *  8. isolation: stranger gets 404 on foreign conversation
  *  9. read receipts (sender messages only) + unread flips
- * 10. WS: cookie-authenticated connect; anonymous connect rejected;
- *     message:new broadcast to recipient + te sender; messages:read to sender
+ * 10. Ably: anonymous token request → 401; signed token scoped to the user's
+ *     channel; message:new delivered to recipient; messages:read to sender
  */
 import 'dotenv/config';
 import { Client } from 'pg';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { io } from 'socket.io-client';
+import Ably from 'ably';
 
 const BASE = `http://localhost:${process.env.PORT || 3000}`;
 const STAMP = Date.now();
@@ -82,60 +83,50 @@ async function signUp({ email, username }) {
   return cookie;
 }
 
-const connectChatSocket = (cookie) =>
-  new Promise((resolve, reject) => {
-    const socket = io(`${BASE}/chat`, {
-      extraHeaders: { cookie, origin: ORIGIN },
-      transports: ['websocket'],
-      reconnection: false,
-      timeout: 5000,
-    });
-    socket.on('connect', () => resolve(socket));
-    socket.on('connect_error', (err) => reject(err));
-    socket.on('disconnect', (reason) => {
-      if (reason === 'io server disconnect') reject(new Error('server disconnected (unauthorized?)'));
-    });
-    setTimeout(() => reject(new Error('ws connect timeout')), 6000);
+const fetchRealtimeToken = async (cookie) => {
+  const res = await fetch(`${BASE}/chat/realtime-token`, {
+    headers: { origin: ORIGIN, ...(cookie ? { cookie } : {}) },
   });
+  return { res, json: await jsonOf(res) };
+};
 
-/**
- * The server rejects anonymous sockets AFTER the namespace connect completes
- * (`connect` → `unauthorized` → `io server disconnect`) — resolving on
- * `connect` alone always wins that race. Instead resolve when eviction
- * happens (connect_error OR post-connect server disconnect) and reject if the
- * socket is still alive after a grace window (i.e. it was accepted).
- */
-const expectSocketRejection = (cookie, graceMs = 4000) =>
-  new Promise((resolveRejected, rejectAlive) => {
-    const socket = io(`${BASE}/chat`, {
-      extraHeaders: { cookie, origin: ORIGIN },
-      transports: ['websocket'],
-      reconnection: false,
-      forceNew: true,
-      timeout: 5000,
-    });
-    let done = false;
-    const finish = (why) => {
-      if (done) return;
-      done = true;
-      socket.disconnect();
-      resolveRejected(why);
-    };
-    socket.on('connect_error', (err) => finish(`connect_error: ${err.message}`));
-    socket.on('connect', () => {
-      socket.on('disconnect', (reason) =>
-        finish(reason === 'io server disconnect' ? 'io server disconnect' : `disconnect: ${reason}`));
-    });
-    setTimeout(() => rejectAlive(new Error('anonymous socket was accepted (alive after 4s)')), graceMs);
+/** Authenticate an Ably client from the session-cookie token endpoint. */
+const connectChatRealtime = async (cookie, userId) => {
+  const { res, json } = await fetchRealtimeToken(cookie);
+  if (res.status !== 200) {
+    throw new Error(`realtime token → ${res.status} ${JSON.stringify(json).slice(0, 200)}`);
+  }
+  const client = new Ably.Realtime({
+    autoConnect: false,
+    authCallback: (_params, callback) => callback(null, json),
   });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('ably connect timeout')), 8000);
+    client.connection.once('connected', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    client.connection.once('failed', (error) => {
+      clearTimeout(timer);
+      reject(new Error(error?.message ?? 'ably connection failed'));
+    });
+    client.connection.connect();
+  });
+  const channel = client.channels.get(`user:${userId}`);
+  await channel.attach();
+  return { client, channel, token: json };
+};
 
-const waitFor = (socket, event, timeout = 5000) =>
+const waitFor = (channel, event, timeout = 8000) =>
   new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`timeout waiting for "${event}"`)), timeout);
-    socket.once(event, (payload) => {
+    const listener = (message) => {
       clearTimeout(timer);
-      resolve(payload);
-    });
+      channel.unsubscribe(event, listener);
+      resolve(message.data);
+    };
+    // Registers synchronously; the channel is already attached by the helper.
+    channel.subscribe(event, listener);
   });
 
 async function main() {
@@ -160,7 +151,8 @@ async function main() {
   });
   await db.connect();
 
-  let socketA, socketB;
+  let realtimeA, realtimeB;
+  const realtimeEnabled = Boolean(process.env.ABLY_API_KEY);
   let cookieA, cookieB;
   let userAId, userBId;
   let conversationId;
@@ -263,20 +255,28 @@ async function main() {
     return '1 conversation, unreadCount 0, no lastMessage';
   });
 
-  await step('WS connect as B (cookie-authenticated); anon connect rejected', async () => {
-    socketB = await connectChatSocket(cookieB);
-    const hi = await new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('whoami timeout')), 3000);
-      socketB.emit('whoami', (resp) => { clearTimeout(t); resolve(resp); });
-    });
-    if (hi.userId !== userBId) throw new Error(`whoami → ${JSON.stringify(hi)}`);
+  await step('Ably token as B (cookie-authenticated); anon token rejected', async () => {
+    const anon = await fetchRealtimeToken();
+    if (anon.res.status !== 401) throw new Error(`anon token → ${anon.res.status}, want 401`);
+    if (!realtimeEnabled) return 'skipped realtime connect (ABLY_API_KEY not set)';
 
-    const how = await expectSocketRejection('better-auth.badcookie=1');
-    return `B connected (${socketB.id.slice(0, 6)}…); anon socket rejected (${how})`;
+    realtimeB = await connectChatRealtime(cookieB, userBId);
+    if (realtimeB.token.clientId !== userBId) {
+      throw new Error(`token clientId ${realtimeB.token.clientId}, want ${userBId}`);
+    }
+    const capability = JSON.parse(realtimeB.token.capability);
+    const own = capability[`user:${userBId}`];
+    if (!Array.isArray(own) || !own.includes('subscribe')) {
+      throw new Error(`token capability not scoped to user channel: ${realtimeB.token.capability}`);
+    }
+    if (capability['*']) throw new Error('token must not grant wildcard capability');
+    return 'token scoped to user channel; anon token rejected';
   });
 
   await step('send message A→B: persisted + stamped + broadcast', async () => {
-    const wsPromise = waitFor(socketB, 'message:new');
+    const realtimePromise = realtimeEnabled
+      ? waitFor(realtimeB.channel, 'message:new')
+      : Promise.resolve(null);
     const { res, json } = await api('POST', `/chat/conversations/${conversationId}/messages`, {
       cookie: cookieA,
       body: { content: '  Hello beta! ' },
@@ -285,10 +285,13 @@ async function main() {
     if (json.message.content !== 'Hello beta!') throw new Error(`content not trimmed: ${json.message.content}`);
     if (json.message.isRead !== false) throw new Error('new message must be unread');
 
-    const ws = await wsPromise;
-    if (ws.message.id !== json.message.id) throw new Error('broadcast id mismatch');
-    if (ws.conversationId !== conversationId) throw new Error('broadcast conversation mismatch');
-    return `message id=${json.message.id.slice(0, 8)}… broadcast to B`;
+    if (realtimeEnabled) {
+      const event = await realtimePromise;
+      if (event.message.id !== json.message.id) throw new Error('broadcast id mismatch');
+      if (event.conversationId !== conversationId) throw new Error('broadcast conversation mismatch');
+      return `message id=${json.message.id.slice(0, 8)}… broadcast to B`;
+    }
+    return `message id=${json.message.id.slice(0, 8)}… (realtime skipped)`;
   });
 
   await step('send 4 more → 5 total; unreadCount(B)=5', async () => {
@@ -343,33 +346,30 @@ async function main() {
     return '404 for strangers and unknown ids';
   });
 
-  await step('read receipts: read flags flip; A sees messages:read via WS', async () => {
-    const senderRead = io(`${BASE}/chat`, {
-      extraHeaders: { cookie: cookieA, origin: ORIGIN },
-      transports: ['websocket'],
-      reconnection: false,
-      timeout: 5000,
-    });
-    await new Promise((r, j) => { senderRead.on('connect', r); senderRead.on('connect_error', j); setTimeout(() => j(new Error('ws A timeout')), 5000); });
+  await step('read receipts: read flags flip; A sees messages:read via Ably', async () => {
+    if (realtimeEnabled) {
+      realtimeA = await connectChatRealtime(cookieA, userAId);
+    }
 
     const unreadBefore = (await api('GET', '/chat/conversations', { cookie: cookieA })).json.items[0].unreadCount;
     if (unreadBefore !== 0) throw new Error(`A's own unread should be 0, got ${unreadBefore}`);
 
-    // Arm the WS listener FIRST: the server fans `messages:read` out right
-    // after the DB transaction, BEFORE the PATCH HTTP response resolves —
-    // attaching it after `await api(...)` would always lose the race.
-    const senderEventPromise = new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('messages:read not received')), 4000);
-      senderRead.once('messages:read', (p) => { clearTimeout(t); resolve(p); });
-    });
+    // Arm the listener FIRST: the server publishes `messages:read` right after
+    // the DB transaction, BEFORE the PATCH HTTP response resolves — attaching
+    // it after `await api(...)` would always lose the race.
+    const senderEventPromise = realtimeEnabled
+      ? waitFor(realtimeA.channel, 'messages:read', 4000)
+      : Promise.resolve(null);
 
     const { res, json } = await api('PATCH', `/chat/conversations/${conversationId}/read`, { cookie: cookieB });
     if (res.status !== 200) throw new Error(`read → ${res.status}`);
     if (json.markedRead !== 5) throw new Error(`markedRead ${json.markedRead}, want 5`);
     if (json.readByUserId !== userBId) throw new Error('readByUserId wrong');
 
-    const senderEvent = await senderEventPromise;
-    if (senderEvent.readByUserId !== userBId) throw new Error('A-side read event wrong payload');
+    if (realtimeEnabled) {
+      const senderEvent = await senderEventPromise;
+      if (senderEvent.readByUserId !== userBId) throw new Error('A-side read event wrong payload');
+    }
 
     const { json: list2 } = await api('GET', '/chat/conversations', { cookie: cookieB });
     if (list2.items[0].unreadCount !== 0) throw new Error('B unread not zeroed after read');
@@ -379,12 +379,16 @@ async function main() {
       [conversationId, userAId],
     );
     if (rows[0].n !== 5) throw new Error(`DB read flags: ${rows[0].n}/5`);
-    senderRead.disconnect();
-    return '5 flipped (own untouched), WS read fan-out verified';
+    return realtimeEnabled
+      ? '5 flipped (own untouched), Ably read fan-out verified'
+      : '5 flipped (own untouched), realtime skipped';
   });
 
-  await step('WS message when recipient OFFLINE still lands via REST', async () => {
-    socketB.disconnect();
+  await step('recipient OFFLINE: message persists and is fetched via REST', async () => {
+    if (realtimeB) {
+      realtimeB.client.close();
+      realtimeB = undefined;
+    }
     const { res } = await api('POST', `/chat/conversations/${conversationId}/messages`, {
       cookie: cookieA, body: { content: 'async ping' },
     });
@@ -402,8 +406,8 @@ async function main() {
        where u.email like 'e2e-chat-%'`,
     );
     if (rows[0].n !== 0) throw new Error('chat rows not cleaned');
-    if (socketA) socketA.disconnect();
-    if (socketB) socketB.disconnect();
+    if (realtimeA) realtimeA.client.close();
+    if (realtimeB) realtimeB.client.close();
     await db.end();
     return 'DB cleaned';
   });

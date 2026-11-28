@@ -47,4 +47,10 @@ export const envValidationSchema = Joi.object({
   // User-settings credential encryption (optional — derived from
   // BETTER_AUTH_SECRET when unset; set an explicit key before production).
   SETTINGS_ENCRYPTION_KEY: Joi.string().allow('').default(''),
+
+  // Ably realtime chat. The API key must include publish + subscribe
+  // capability (the server publishes, browsers receive scoped tokens).
+  // Optional so local/test boots do not require a key; realtime is disabled
+  // and GET /chat/realtime-token returns 503 when it is absent.
+  ABLY_API_KEY: Joi.string().allow('').default(''),
 });

@@ -28,6 +28,8 @@ export interface AppConfig {
   oauth: OAuthConfig;
   throttle: { ttlMs: number; limit: number };
   settings: { encryptionKey: string };
+  /** Ably API key used for realtime chat publishing + token requests. */
+  ablyApiKey: string;
 }
 
 /** Typed configuration factory loaded once by ConfigModule. */
@@ -70,5 +72,6 @@ export const configuration = (): AppConfig => {
     settings: {
       encryptionKey: env.SETTINGS_ENCRYPTION_KEY ?? '',
     },
+    ablyApiKey: env.ABLY_API_KEY ?? '',
   };
 };

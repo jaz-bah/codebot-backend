@@ -11,6 +11,7 @@ This is the backend service for the Codebot SaaS application, providing:
 - **NestJS framework** for building scalable server-side applications
 - **Full CRUD APIs** for all domain resources (presets, components, posts, experts, tools, etc.)
 - **Real-time content management** with ownership and permission controls
+- **Real-time chat** (per-user Ably channels; serverless-safe, no WebSockets)
 - **PostgreSQL database** for persistent data storage
 
 ## Features
@@ -80,6 +81,7 @@ Required environment variables:
 - `FRONTEND_URL`: Frontend application URL
 - `CORS_ORIGIN_URLS`: Allowed origins for CORS
 - `ADMIN_EMAILS`: Emails to be promoted to admin role
+- `ABLY_API_KEY`: Ably API key (optional; realtime chat disabled when absent)
 
 ### Database Initialization
 

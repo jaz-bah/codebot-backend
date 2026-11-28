@@ -63,5 +63,7 @@ export interface WorkspaceFileNode {
   type: WorkspaceFileType;
   parentId: string | null;
   position: number;
+  createdAt: string;
+  updatedAt: string;
   children: WorkspaceFileNode[];
 }

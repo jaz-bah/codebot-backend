@@ -23,5 +23,6 @@ export function readAppConfig(cs: ConfigService): AppConfig {
     oauth: cs.get<AppConfig['oauth']>('oauth') as AppConfig['oauth'],
     throttle: cs.get<AppConfig['throttle']>('throttle') as AppConfig['throttle'],
     settings: cs.get<AppConfig['settings']>('settings') as AppConfig['settings'],
+    ablyApiKey: cs.get<string>('ablyApiKey') as string,
   };
 }

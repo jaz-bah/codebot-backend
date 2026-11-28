@@ -36,6 +36,7 @@ describe('MailService', () => {
       oauth: { googleClientId: '', googleClientSecret: '', githubClientId: '', githubClientSecret: '' },
       throttle: { ttlMs: 60000, limit: 100 },
       settings: { encryptionKey: '' },
+      ablyApiKey: '',
     };
     const service = new MailService(appConfig);
     service.onModuleInit();
@@ -78,6 +79,7 @@ describe('MailService', () => {
       oauth: { googleClientId: '', googleClientSecret: '', githubClientId: '', githubClientSecret: '' },
       throttle: { ttlMs: 60000, limit: 100 },
       settings: { encryptionKey: '' },
+      ablyApiKey: '',
     };
     const service = new MailService(appConfig);
     service.onModuleInit();
@@ -118,6 +120,7 @@ describe('MailService', () => {
       oauth: { googleClientId: '', googleClientSecret: '', githubClientId: '', githubClientSecret: '' },
       throttle: { ttlMs: 60000, limit: 100 },
       settings: { encryptionKey: '' },
+      ablyApiKey: '',
     };
     const service = new MailService(appConfig);
     service.onModuleInit();

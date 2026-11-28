@@ -37,6 +37,19 @@ const clampPagination = (page?: number, limit?: number): { page: number; limit: 
 /** Escape LIKE wildcards in user input so `100%` does not match everything. */
 const escapeLike = (input: string): string => input.replace(/([%_\\])/g, '\\$1');
 
+/** Milliseconds for a DB timestamp (Date from the driver, or a raw string). */
+const toTime = (value: Date | string | null | undefined): number => {
+  if (!value) return 0;
+  const ms = value instanceof Date ? value.getTime() : Date.parse(value);
+  return Number.isFinite(ms) ? ms : 0;
+};
+
+/** ISO string for the payload, whether the driver handed back a Date or text. */
+const toIso = (value: Date | string): string => {
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? new Date(0).toISOString() : date.toISOString();
+};
+
 const SORT_COLUMNS: Record<NonNullable<QueryFilesDto['sortBy']>, string> = {
   position: 'f.position',
   name: 'f.name',
@@ -64,16 +77,47 @@ export class FilesService {
     return (await this.ready()).getRepository(WorkspaceFile);
   }
 
-  // ── TREE (single query, assembled in memory — O(n)) ────────────────────────
+  // ── TREE (single pass, assembled in memory — O(n log n) with the sort) ─────
 
-  /** Full workspace tree for the user (nested folders, children sorted). */
+  /**
+   * Full workspace tree for the user (nested folders, children sorted).
+   *
+   * Sibling order follows ACTIVITY, newest first: a note's last content edit
+   * (`note.updated_at`) or its metadata change (`workspace_file.updated_at`),
+   * whichever is later. A folder inherits the newest activity in its subtree,
+   * so editing a deep note lifts its whole branch instead of leaving the
+   * folder stranded. Name is the tie-breaker, case-sensitively, so items
+   * created in the same transaction still render deterministically.
+   */
   async tree(userId: string): Promise<WorkspaceFileNode[]> {
-    const all = await (await this.repo())
+    const ds = await this.ready();
+    const all = await ds
+      .getRepository(WorkspaceFile)
       .createQueryBuilder('f')
       .where('f.userId = :userId', { userId })
       .orderBy('f.position', 'ASC')
       .addOrderBy('f.createdAt', 'ASC')
       .getMany();
+
+    // Content edits live on the note row, so file timestamps alone would miss
+    // every save after creation.
+    const noteRows = await ds
+      .getRepository(Note)
+      .createQueryBuilder('n')
+      .select('n.fileId', 'fileId')
+      .addSelect('n.updatedAt', 'updatedAt')
+      .where('n.userId = :userId', { userId })
+      .getRawMany<{ fileId: string; updatedAt: Date | string }>();
+
+    const noteActivity = new Map<string, number>();
+    for (const row of noteRows) {
+      noteActivity.set(row.fileId, toTime(row.updatedAt));
+    }
+
+    const activity = new Map<string, number>();
+    for (const file of all) {
+      activity.set(file.id, Math.max(toTime(file.updatedAt), noteActivity.get(file.id) ?? 0));
+    }
 
     const nodes = new Map<string, WorkspaceFileNode>();
     for (const f of all) {
@@ -83,6 +127,8 @@ export class FilesService {
         type: f.type,
         parentId: f.parentId,
         position: f.position,
+        createdAt: toIso(f.createdAt),
+        updatedAt: toIso(f.updatedAt),
         children: [],
       });
     }
@@ -92,6 +138,31 @@ export class FilesService {
       if (parent) parent.children.push(node);
       else roots.push(node);
     }
+
+    // A folder's rank is the freshest thing it contains; without this, deep
+    // edits would reorder files but never their parent folders.
+    const effective = new Map<string, number>(activity);
+    const rank = (node: WorkspaceFileNode): number => {
+      if (node.type === 'file') return activity.get(node.id) ?? 0;
+      let best = activity.get(node.id) ?? 0;
+      for (const child of node.children) {
+        const childRank = rank(child);
+        if (childRank > best) best = childRank;
+      }
+      effective.set(node.id, best);
+      return best;
+    };
+    for (const root of roots) rank(root);
+
+    const newestFirst = (a: WorkspaceFileNode, b: WorkspaceFileNode) =>
+      (effective.get(b.id) ?? 0) - (effective.get(a.id) ?? 0) || a.name.localeCompare(b.name);
+
+    const sortLevel = (level: WorkspaceFileNode[]) => {
+      level.sort(newestFirst);
+      for (const node of level) sortLevel(node.children);
+    };
+    sortLevel(roots);
+
     return roots;
   }
 

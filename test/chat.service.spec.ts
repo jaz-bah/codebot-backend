@@ -1,5 +1,5 @@
 import { ChatService } from '../src/modules/chat/chat.service';
-import { ChatGateway } from '../src/modules/chat/chat.gateway';
+import { ChatRealtimeService } from '../src/modules/chat/chat.realtime';
 
 /**
  * ChatService unit tests against a hand-rolled DataSource stub (same style as
@@ -271,13 +271,13 @@ const buildService = (db: FakeDb, injectedError?: { code?: string }) => {
     transaction: (work: (em: FakeEm) => Promise<unknown>) =>
       work(new FakeEm(db, injectedError)),
   } as never;
-  const gateway = {
-    broadcastMessage: jest.fn(),
-    broadcastConversationUpdated: jest.fn(),
-    broadcastRead: jest.fn(),
-  } as unknown as ChatGateway;
-  const service = new ChatService(dataSource, gateway);
-  return { service, gateway, db };
+  const realtime = {
+    broadcastMessage: jest.fn().mockResolvedValue(undefined),
+    broadcastConversationUpdated: jest.fn().mockResolvedValue(undefined),
+    broadcastRead: jest.fn().mockResolvedValue(undefined),
+  } as unknown as ChatRealtimeService;
+  const service = new ChatService(dataSource, realtime);
+  return { service, realtime, db };
 };
 
 const futureDate = (minutesShift: number): Date =>
@@ -438,7 +438,7 @@ describe('ChatService', () => {
 
     it('persists the message and bumps the conversation activity stamp', async () => {
       const db = new FakeDb();
-      const { service, gateway, db: _ } = buildService(db);
+      const { service, realtime, db: _ } = buildService(db);
       seedUsers(db);
       seedConversation(db);
 
@@ -454,13 +454,13 @@ describe('ChatService', () => {
 
       // conversation stamp inside the SAME transaction (single qb update call)
       expect(db.conversations[0].updatedAt.getTime()).toBeGreaterThanOrEqual(stampBefore);
-      // WS fan-out to BOTH participants happened exactly once
-      expect(gateway.broadcastMessage).toHaveBeenCalledTimes(1);
-      expect(gateway.broadcastMessage).toHaveBeenCalledWith(
+      // Realtime fan-out to BOTH participants happened exactly once
+      expect(realtime.broadcastMessage).toHaveBeenCalledTimes(1);
+      expect(realtime.broadcastMessage).toHaveBeenCalledWith(
         [USER_A, USER_B],
         expect.objectContaining({ conversationId: 'conv-1' }),
       );
-      expect(gateway.broadcastConversationUpdated).toHaveBeenCalledTimes(1);
+      expect(realtime.broadcastConversationUpdated).toHaveBeenCalledTimes(1);
     });
 
     it('404s for a non-participant (isolation, no existence leak)', async () => {
@@ -524,7 +524,7 @@ describe('ChatService', () => {
   describe('markRead', () => {
     it('flips only the OTHER user’s unread messages and fans a read event', async () => {
       const db = new FakeDb();
-      const { service, gateway } = buildService(db);
+      const { service, realtime } = buildService(db);
       seedUsers(db);
       db.conversations.push({
         id: 'conv-1',
@@ -543,7 +543,7 @@ describe('ChatService', () => {
       expect(result.markedRead).toBe(2); // own message (m3) stays unread
       expect(db.messages.find((m) => m.id === 'm1')?.isRead).toBe(true);
       expect(db.messages.find((m) => m.id === 'm3')?.isRead).toBe(false);
-      expect(gateway.broadcastRead).toHaveBeenCalledWith([USER_A, USER_B], {
+      expect(realtime.broadcastRead).toHaveBeenCalledWith([USER_A, USER_B], {
         conversationId: 'conv-1',
         readByUserId: USER_A,
         markedRead: 2,

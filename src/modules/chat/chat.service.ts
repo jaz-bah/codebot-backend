@@ -7,12 +7,12 @@ import {
 import { DataSource } from 'typeorm';
 import { Conversation } from '../../database/typeorm/entities/conversation.entity';
 import { Message } from '../../database/typeorm/entities/message.entity';
-import { CHAT_DATA_SOURCE, CHAT_GATEWAY } from './chat.tokens';
+import { CHAT_DATA_SOURCE, CHAT_REALTIME } from './chat.tokens';
 import { SEARCH_USERS_DEFAULT_LIMIT } from './dto/search-users.dto';
 import type { SearchUsersDto } from './dto/search-users.dto';
 import type { SendMessageDto } from './dto/send-message.dto';
 import type { QueryChatDto } from './dto/query-chat.dto';
-import type { ChatGateway } from './chat.gateway';
+import type { ChatRealtimeService } from './chat.realtime';
 
 export interface ChatUser {
   id: string;
@@ -87,7 +87,7 @@ export interface ReadResult {
   conversationId: string;
   /** Messages flipped to read in this call. */
   markedRead: number;
-  /** The reader (caller) — used to route the WS read event. */
+  /** The reader (caller) — used to route the realtime read event. */
   readByUserId: string;
 }
 
@@ -204,7 +204,7 @@ const SEARCH_BASE = [
 export class ChatService {
   constructor(
     @Inject(CHAT_DATA_SOURCE) private readonly dataSource: DataSource,
-    @Inject(CHAT_GATEWAY) private readonly gateway: ChatGateway,
+    @Inject(CHAT_REALTIME) private readonly realtime: ChatRealtimeService,
   ) {}
 
   private async ready(): Promise<DataSource> {
@@ -522,26 +522,31 @@ export class ChatService {
     });
 
     // Fan-out AFTER the transaction commits — the events describe durable state.
-    this.gateway.broadcastMessage([userId, otherUserId], {
-      conversationId,
-      message: {
-        id: saved.id,
-        content: saved.content,
-        senderId: saved.senderId,
-        createdAt: saved.createdAt.toISOString(),
-        isRead: saved.isRead,
-      },
-    });
-    this.gateway.broadcastConversationUpdated([userId, otherUserId], {
-      conversationId,
-      preview: {
-        content: saved.content,
-        senderId: saved.senderId,
-        createdAt: saved.createdAt.toISOString(),
-        isRead: saved.isRead,
-      },
-      updatedAt: new Date().toISOString(),
-    });
+    // Publishing is awaited so a client that refetches immediately after the
+    // 201 cannot miss the event; the publisher swallows transport failures
+    // because the message itself is already durable.
+    await Promise.all([
+      this.realtime.broadcastMessage([userId, otherUserId], {
+        conversationId,
+        message: {
+          id: saved.id,
+          content: saved.content,
+          senderId: saved.senderId,
+          createdAt: saved.createdAt.toISOString(),
+          isRead: saved.isRead,
+        },
+      }),
+      this.realtime.broadcastConversationUpdated([userId, otherUserId], {
+        conversationId,
+        preview: {
+          content: saved.content,
+          senderId: saved.senderId,
+          createdAt: saved.createdAt.toISOString(),
+          isRead: saved.isRead,
+        },
+        updatedAt: new Date().toISOString(),
+      }),
+    ]);
 
     return {
       message: {
@@ -579,7 +584,7 @@ export class ChatService {
       return result.affected ?? 0;
     });
 
-    this.gateway.broadcastRead([userId, otherUserId], {
+    await this.realtime.broadcastRead([userId, otherUserId], {
       conversationId,
       readByUserId: userId,
       markedRead,
