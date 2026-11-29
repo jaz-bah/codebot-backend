@@ -16,8 +16,12 @@ export const AUTH_INSTANCE = 'AUTH_INSTANCE';
   providers: [
     {
       provide: AUTH_INSTANCE,
-      useFactory: (appConfig: AppConfig, mail: MailService): AuthInstance =>
-        buildAuth({ config: appConfig, mail }),
+      // buildAuth loads ESM-only better-auth via dynamic import(), so the
+      // factory is async; Nest awaits async provider factories before init.
+      useFactory: (
+        appConfig: AppConfig,
+        mail: MailService,
+      ): Promise<AuthInstance> => buildAuth({ config: appConfig, mail }),
       inject: [APP_CONFIG, MailService],
     },
   ],

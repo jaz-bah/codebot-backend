@@ -1,6 +1,4 @@
-import { betterAuth } from 'better-auth';
-import { username } from 'better-auth/plugins';
-import { kyselyAdapter } from '@better-auth/kysely-adapter';
+import { importEsm } from '../../utils/esm-import';
 import { AppConfig } from '../../config/configuration';
 import { createKyselyPool } from '../../database/kysely/pool';
 import { getAuthKysely } from '../../database/kysely/auth-db';
@@ -23,8 +21,19 @@ export interface BetterAuthDeps {
  * - Mail callbacks live in MailService (FR-9: failures never break auth).
  * - Social providers (FR-3): registered conditionally from env creds.
  */
-export function buildAuth({ config, mail }: BetterAuthDeps) {
+export async function buildAuth({ config, mail }: BetterAuthDeps) {
   const db = createKyselyPool(config.databaseUrl);
+
+  // better-auth (and its plugins/adapters) are ESM-only. A static import would
+  // compile to require() under CommonJS and crash on Vercel with
+  // ERR_REQUIRE_ESM, so load them through a real dynamic import().
+  const [{ betterAuth }, { username }, { kyselyAdapter }] = await Promise.all([
+    importEsm<typeof import('better-auth')>('better-auth'),
+    importEsm<typeof import('better-auth/plugins')>('better-auth/plugins'),
+    importEsm<typeof import('@better-auth/kysely-adapter')>(
+      '@better-auth/kysely-adapter',
+    ),
+  ]);
 
   return betterAuth({
     database: kyselyAdapter(db, {
@@ -199,4 +208,5 @@ export function buildAuth({ config, mail }: BetterAuthDeps) {
   });
 }
 
-export type AuthInstance = ReturnType<typeof buildAuth>;
+/** Resolved BetterAuth instance type (buildAuth is async by design). */
+export type AuthInstance = Awaited<ReturnType<typeof buildAuth>>;

@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import helmet from 'helmet';
-import { toNodeHandler } from 'better-auth/node';
+import { importEsm } from './utils/esm-import';
 import { AppModule } from './app.module';
 import { AUTH_INSTANCE } from './modules/auth/auth.module';
 import { AuthInstance } from './modules/auth/better-auth.instance';
@@ -56,6 +56,12 @@ export async function createApp(): Promise<INestApplication> {
   expressInstance.get(
     '/api/auth/sign-in/social/start',
     createSocialOAuthStartHandler({ auth, config: appConfig }),
+  );
+
+  // better-auth/node is ESM-only — load it with a real dynamic import() so the
+  // compiled CommonJS bundle doesn't require() an .mjs file on Vercel.
+  const { toNodeHandler } = await importEsm<typeof import('better-auth/node')>(
+    'better-auth/node',
   );
 
   // Mount BetterAuth BEFORE app.init()/listen finalizes middleware ordering.

@@ -1,7 +1,25 @@
 import { CanActivate, ExecutionContext, Inject, Injectable } from '@nestjs/common';
-import { fromNodeHeaders } from 'better-auth/node';
+import { importEsm } from '../../utils/esm-import';
 import { AUTH_INSTANCE } from '../../modules/auth/auth.module';
 import { AuthInstance } from '../../modules/auth/better-auth.instance';
+
+/**
+ * better-auth/node is ESM-only, so it can't be statically imported from this
+ * CommonJS build. Cache the real dynamic import() per cold start.
+ */
+let nodeModulePromise: Promise<typeof import('better-auth/node')> | null = null;
+function loadBetterAuthNode(): Promise<typeof import('better-auth/node')> {
+  if (!nodeModulePromise) {
+    nodeModulePromise = importEsm<typeof import('better-auth/node')>(
+      'better-auth/node',
+    ).catch((error) => {
+      // Let a later request retry a transient cold-start failure.
+      nodeModulePromise = null;
+      throw error;
+    });
+  }
+  return nodeModulePromise;
+}
 
 /**
  * Global (APP_GUARD) — resolves the BetterAuth session once per request and
@@ -24,6 +42,7 @@ export class BetterAuthSessionGuard implements CanActivate {
     if (!request?.headers) return true;
 
     try {
+      const { fromNodeHeaders } = await loadBetterAuthNode();
       const session = await this.auth.api.getSession({
         headers: fromNodeHeaders(request.headers),
       });

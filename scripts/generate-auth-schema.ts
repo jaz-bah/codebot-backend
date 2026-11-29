@@ -14,7 +14,7 @@ import { resolve } from 'path';
 import { configuration } from '../src/config/configuration';
 import { buildAuth } from '../src/modules/auth/better-auth.instance';
 import type { MailService } from '../src/modules/mail/mail.service';
-import { getAuthTables } from 'better-auth';
+import { importEsm } from '../src/utils/esm-import';
 
 type FieldType = 'string' | 'number' | 'boolean' | 'date';
 
@@ -143,8 +143,12 @@ async function main(): Promise<void> {
     sendVerificationEmail: async () => false,
     sendResetPassword: async () => false,
   } as unknown as MailService;
-  const auth = buildAuth({ config: configuration(), mail: mailStub });
+  const auth = await buildAuth({ config: configuration(), mail: mailStub });
   const applyFlag = process.argv.includes('--apply');
+  // better-auth is ESM-only; load it with a real dynamic import() under ts-node.
+  const { getAuthTables } = await importEsm<typeof import('better-auth')>(
+    'better-auth',
+  );
   const tables = getAuthTables(auth.options) as unknown as Record<string, TableDef>;
   const sql = tablesToSql(tables);
   const sqlWithEvolution = `${sql}\n-- additive evolution for deployed databases\n${evolutionSql(tables)}\n`;

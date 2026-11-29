@@ -11,4 +11,8 @@ const appConfig = configuration();
 const mail = new MailService(appConfig);
 mail.onModuleInit();
 
+/**
+ * buildAuth is async because better-auth is loaded via dynamic import() (it is
+ * ESM-only). Consumers of this standalone export must await it.
+ */
 export const auth = buildAuth({ config: appConfig, mail });

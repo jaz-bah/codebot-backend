@@ -6,12 +6,25 @@ import 'dotenv/config';
 import { configuration } from '../src/config/configuration';
 import { MailService } from '../src/modules/mail/mail.service';
 import { buildAuth } from '../src/modules/auth/better-auth.instance';
-import { getAuthTables } from 'better-auth';
+import { importEsm } from '../src/utils/esm-import';
 
-const appConfig = configuration();
-const mail = new MailService(appConfig);
-mail.onModuleInit();
-const auth = buildAuth({ config: appConfig, mail });
-const tables = getAuthTables(auth.options);
-console.log(JSON.stringify(tables, null, 2));
-process.exit(0);
+async function main(): Promise<void> {
+  const appConfig = configuration();
+  const mail = new MailService(appConfig);
+  mail.onModuleInit();
+  const auth = await buildAuth({ config: appConfig, mail });
+  // better-auth is ESM-only; load it with a real dynamic import() under ts-node.
+  const { getAuthTables } = await importEsm<typeof import('better-auth')>(
+    'better-auth',
+  );
+  const tables = getAuthTables(auth.options);
+  console.log(JSON.stringify(tables, null, 2));
+}
+
+void main().then(
+  () => process.exit(0),
+  (error) => {
+    console.error(error);
+    process.exit(1);
+  },
+);
