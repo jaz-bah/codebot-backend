@@ -1,6 +1,7 @@
-import { Kysely, PostgresDialect } from 'kysely';
+import type { Kysely } from 'kysely';
 import { Pool } from 'pg';
 import { sslFromUrl } from '../ssl';
+import { loadKysely } from './loader';
 /**
  * The BetterAuth-owned tables. BetterAuth manages this schema via the
  * Kysely adapter + @better-auth/cli — never touch these tables via TypeORM
@@ -38,7 +39,10 @@ export interface AuthSchema {
 }
 
 /** Pool for the BetterAuth Kysely adapter (Neon pooled URL, SSL-aware). */
-export function createKyselyPool(databaseUrl: string): Kysely<AuthSchema> {
+export async function createKyselyPool(
+  databaseUrl: string,
+): Promise<Kysely<AuthSchema>> {
+  const { Kysely, PostgresDialect } = await loadKysely();
   return new Kysely<AuthSchema>({
     dialect: new PostgresDialect({
       pool: new Pool({

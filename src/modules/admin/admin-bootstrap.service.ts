@@ -21,7 +21,7 @@ export class AdminBootstrapService implements OnModuleInit {
     try {
       if (!this.appConfig.adminEmails.length) return;
       const promoted = await promoteAdminUsers(
-        getAuthKysely(this.appConfig.databaseUrl),
+        await getAuthKysely(this.appConfig.databaseUrl),
         this.appConfig.adminEmails,
       );
       if (promoted.length) this.logger.log(`admin bootstrap promoted: ${promoted.join(', ')}`);

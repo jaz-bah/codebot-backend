@@ -22,6 +22,7 @@ function traceEsmSpecifiers(): void {
   require.resolve('better-auth/node');
   require.resolve('better-auth/plugins');
   require.resolve('@better-auth/kysely-adapter');
+  require.resolve('kysely');
 }
 
 // Referenced so the emitted function (and its literals) stay in the bundle.

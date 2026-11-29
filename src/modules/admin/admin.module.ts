@@ -20,7 +20,9 @@ import { getAuthKysely } from '../../database/kysely/auth-db';
     AdminBootstrapService,
     {
       provide: ADMIN_DB,
-      useFactory: (appConfig: AppConfig) => getAuthKysely(appConfig.databaseUrl),
+      // Kysely is ESM-only, so the handle is created asynchronously.
+      useFactory: (appConfig: AppConfig) =>
+        getAuthKysely(appConfig.databaseUrl),
       inject: [APP_CONFIG],
     },
   ],

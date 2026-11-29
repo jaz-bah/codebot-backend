@@ -74,10 +74,10 @@ export class ProfileService {
    * (profile image, username backfill) — the same channel as admin promotion;
    * the auth SCHEMA itself stays BetterAuth-managed (see database/kysely).
    */
-  private authDb(): Kysely<AuthBaseDB> | null {
+  private async authDb(): Promise<Kysely<AuthBaseDB> | null> {
     if (!this.config?.databaseUrl) return null;
     try {
-      return getAuthKysely(this.config.databaseUrl);
+      return await getAuthKysely(this.config.databaseUrl);
     } catch {
       return null;
     }
@@ -104,7 +104,7 @@ export class ProfileService {
         image: authUser.image ?? null,
       };
     }
-    const db = this.authDb();
+    const db = await this.authDb();
     if (db) {
       try {
         const row = await db
@@ -245,7 +245,7 @@ export class ProfileService {
     userId: string,
     columns: { image: string | null },
   ): Promise<void> {
-    const db = this.authDb();
+    const db = await this.authDb();
     if (!db) throw new ServiceUnavailableException('auth database is not available');
     try {
       await db

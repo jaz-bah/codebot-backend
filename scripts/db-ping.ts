@@ -33,7 +33,7 @@ async function main(): Promise<void> {
   await client.end();
 
   // Layer 2: Kysely (BetterAuth's layer) — auth tables may not exist yet
-  const db = createKyselyPool(url);
+  const db = await createKyselyPool(url);
   try {
     await db.selectFrom('user').selectAll().limit(1).execute();
     console.log('[kysely]   auth-table query → ok');

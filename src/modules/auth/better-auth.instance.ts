@@ -22,7 +22,7 @@ export interface BetterAuthDeps {
  * - Social providers (FR-3): registered conditionally from env creds.
  */
 export async function buildAuth({ config, mail }: BetterAuthDeps) {
-  const db = createKyselyPool(config.databaseUrl);
+  const db = await createKyselyPool(config.databaseUrl);
 
   // better-auth (and its plugins/adapters) are ESM-only. A static import would
   // compile to require() under CommonJS and crash on Vercel with
@@ -142,10 +142,13 @@ export async function buildAuth({ config, mail }: BetterAuthDeps) {
                 username?: string | null;
               };
               if (candidate.username && candidate.username.trim()) return;
-              const username = await ensureUniqueUsername(getAuthKysely(config.databaseUrl), {
-                email: candidate.email ?? null,
-                name: candidate.name ?? null,
-              });
+              const username = await ensureUniqueUsername(
+                await getAuthKysely(config.databaseUrl),
+                {
+                  email: candidate.email ?? null,
+                  name: candidate.name ?? null,
+                },
+              );
               return { data: { ...user, username } };
             } catch (e) {
               // Fail-safe: signup proceeds without a handle (the profile
@@ -163,7 +166,7 @@ export async function buildAuth({ config, mail }: BetterAuthDeps) {
           after: async (session: { userId: string }, ctx) => {
             try {
               if (!session?.userId || !config.adminEmails.length) return;
-              const db = getAuthKysely(config.databaseUrl);
+              const db = await getAuthKysely(config.databaseUrl);
               const user = await db
                 .selectFrom('user')
                 .select(['id', 'email', 'emailVerified', 'role'])

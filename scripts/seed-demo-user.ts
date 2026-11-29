@@ -48,7 +48,7 @@ function generateDemoUsername(): string {
  * Creates or updates the demo user in BetterAuth's user table
  */
 async function createDemoUser(): Promise<void> {
-  const authDb = getAuthKysely(config.databaseUrl);
+  const authDb = await getAuthKysely(config.databaseUrl);
 
   if (!authDb) {
     throw new Error('Failed to connect to auth database');
@@ -119,7 +119,7 @@ async function createDemoUser(): Promise<void> {
 
   // Create profile entry (optional, based on your schema)
   try {
-    const profileDb = createKyselyPool(config.databaseUrl);
+    const profileDb = await createKyselyPool(config.databaseUrl);
     await profileDb`
       INSERT INTO profile (user_id, nickname, created_at, updated_at)
       VALUES (${userId}, ${username}, ${now}, ${now})

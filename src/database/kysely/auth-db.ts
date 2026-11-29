@@ -1,6 +1,7 @@
-import { Kysely, PostgresDialect } from 'kysely';
+import type { Kysely } from 'kysely';
 import { Pool } from 'pg';
 import { sslFromUrl } from '../ssl';
+import { loadKysely } from './loader';
 
 /**
  * Dev-facing typed handle over the BetterAuth-owned tables.
@@ -34,25 +35,37 @@ export interface AuthBaseDB {
   account: { id: string; userId: string; providerId: string; accountId: string } & Record<string, unknown>;
 }
 
-const poolCache = new Map<string, Kysely<AuthBaseDB>>();
+const poolCache = new Map<string, Promise<Kysely<AuthBaseDB>>>();
 
 /**
  * Memoized pool for OUR read queries (admin stats / promotion). Reusing one
  * Kysely instance avoids pg Pool leaks across module factories. Never call
  * `.destroy()` on the returned instance — it is shared.
+ *
+ * Kysely is ESM-only, so this is async and the cache holds the in-flight
+ * promise to keep concurrent cold-start callers on the same pool.
  */
-export function getAuthKysely(databaseUrl: string): Kysely<AuthBaseDB> {
+export function getAuthKysely(databaseUrl: string): Promise<Kysely<AuthBaseDB>> {
   const existing = poolCache.get(databaseUrl);
   if (existing) return existing;
-  const created = new Kysely<AuthBaseDB>({
-    dialect: new PostgresDialect({
-      pool: new Pool({
-        connectionString: databaseUrl,
-        max: 5,
-        ssl: sslFromUrl(databaseUrl) || undefined,
+
+  const created = loadKysely().then(({ Kysely, PostgresDialect }) => {
+    return new Kysely<AuthBaseDB>({
+      dialect: new PostgresDialect({
+        pool: new Pool({
+          connectionString: databaseUrl,
+          max: 5,
+          ssl: sslFromUrl(databaseUrl) || undefined,
+        }),
       }),
-    }),
+    });
   });
-  poolCache.set(databaseUrl, created);
-  return created;
+
+  // A failed load must not poison the cache for the next request.
+  const guarded = created.catch((error) => {
+    poolCache.delete(databaseUrl);
+    throw error;
+  });
+  poolCache.set(databaseUrl, guarded);
+  return guarded;
 }

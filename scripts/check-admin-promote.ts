@@ -10,7 +10,7 @@ import { promoteAdminUsers } from '../src/modules/admin/admin-promote';
 
 async function main(): Promise<void> {
   const config = configuration();
-  const db = getAuthKysely(config.databaseUrl);
+  const db = await getAuthKysely(config.databaseUrl);
   const email = 'e2e-promote-check@test.local';
 
   await db.deleteFrom('user').where('email', '=', email).execute();
