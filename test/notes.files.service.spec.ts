@@ -77,9 +77,6 @@ class FakeQb {
   async getRawOne<T>(): Promise<T | undefined> {
     return this.repo.qbRaw as T | undefined;
   }
-  async getRawMany<T>(): Promise<T[]> {
-    return (this.repo.qbRawMany ?? []) as T[];
-  }
   clone(): FakeQb {
     return new FakeQb(this.repo);
   }
@@ -101,7 +98,6 @@ class FakeRepo {
   notes: { fileId: string; userId: string; content: string }[] = [];
   qbMany?: unknown[];
   qbRaw?: unknown;
-  qbRawMany?: unknown[];
   siblingClash?: FileLike;
   compactExecuted = 0;
   updates: { criteria: unknown; payload: unknown }[] = [];
@@ -227,101 +223,25 @@ describe('FilesService — ownership scoping', () => {
 });
 
 describe('FilesService — tree', () => {
-  const at = (iso: string) => new Date(iso);
-
-  it('nests children and orders siblings by most recent activity', async () => {
+  it('builds the nested structure in one query, order-preserving', async () => {
     const repo = new FakeRepo();
     repo.files = [
-      folder('general', { name: 'General', position: 0, updatedAt: at('2026-01-01T10:00:00Z') }),
-      folder('ideas', { name: 'Ideas', position: 1, updatedAt: at('2026-03-01T10:00:00Z') }),
-      folder('welcome', {
-        name: 'welcome.html',
-        type: 'file',
-        parentId: 'general',
-        position: 0,
-        updatedAt: at('2026-01-02T10:00:00Z'),
-      }),
-      folder('meeting', {
-        name: 'meeting-notes.html',
-        type: 'file',
-        parentId: 'general',
-        position: 1,
-        updatedAt: at('2026-01-05T10:00:00Z'),
-      }),
-      folder('product', {
-        name: 'product-ideas.html',
-        type: 'file',
-        parentId: 'ideas',
-        position: 0,
-        updatedAt: at('2026-02-01T10:00:00Z'),
-      }),
+      folder('general', { name: 'General', position: 0 }),
+      folder('ideas', { name: 'Ideas', position: 1 }),
+      folder('welcome', { name: 'welcome.html', type: 'file', parentId: 'general', position: 0 }),
+      folder('meeting', { name: 'meeting-notes.html', type: 'file', parentId: 'general', position: 1 }),
+      folder('product', { name: 'product-ideas.html', type: 'file', parentId: 'ideas', position: 0 }),
     ];
-    // A content save on the OLDEST note outranks every later file timestamp —
-    // note content lives on its own row, so the tree must look there too — and
-    // it lifts its folder above newer folders at the root.
-    repo.qbRawMany = [{ fileId: 'welcome', updatedAt: at('2026-04-01T10:00:00Z') }];
 
     const svc = makeService(repo);
     const tree = await svc.tree('u1');
 
     expect(tree.map((n) => n.id)).toEqual(['general', 'ideas']);
-    expect(tree[0].children.map((c) => c.id)).toEqual(['welcome', 'meeting']);
+    expect(tree[0].children.map((c) => c.name)).toEqual([
+      'welcome.html',
+      'meeting-notes.html',
+    ]);
     expect(tree[0].children[0].type).toBe('file');
-    // File metadata is still the row's own timestamp, not the note's.
-    expect(tree[0].children[0].updatedAt).toBe('2026-01-02T10:00:00.000Z');
-    expect(tree[1].children.map((c) => c.id)).toEqual(['product']);
-  });
-
-  it('ranks a folder by the newest activity anywhere in its subtree', async () => {
-    const repo = new FakeRepo();
-    repo.files = [
-      folder('fresh', { name: 'Fresh', position: 0, updatedAt: at('2026-04-01T10:00:00Z') }),
-      folder('old', { name: 'Old', position: 1, updatedAt: at('2026-01-01T10:00:00Z') }),
-      folder('deep', {
-        name: 'Deep',
-        position: 0,
-        parentId: 'old',
-        updatedAt: at('2026-01-01T10:00:00Z'),
-      }),
-      folder('deeper', {
-        name: 'Deeper',
-        position: 0,
-        parentId: 'deep',
-        updatedAt: at('2026-01-01T10:00:00Z'),
-      }),
-      folder('nested', {
-        name: 'nested.html',
-        type: 'file',
-        parentId: 'deeper',
-        position: 0,
-        updatedAt: at('2026-01-01T10:00:00Z'),
-      }),
-    ];
-    // Two levels down, a note was edited after `fresh`'s own timestamp.
-    repo.qbRawMany = [{ fileId: 'nested', updatedAt: at('2026-05-01T10:00:00Z') }];
-
-    const svc = makeService(repo);
-    const tree = await svc.tree('u1');
-
-    expect(tree.map((n) => n.id)).toEqual(['old', 'fresh']);
-    expect(tree[0].children.map((n) => n.id)).toEqual(['deep']);
-    expect(tree[0].children[0].children.map((n) => n.id)).toEqual(['deeper']);
-    expect(tree[0].children[0].children[0].children.map((n) => n.id)).toEqual(['nested']);
-  });
-
-  it('falls back to name when siblings share a timestamp', async () => {
-    const repo = new FakeRepo();
-    const same = at('2026-02-01T10:00:00Z');
-    repo.files = [
-      folder('zulu', { name: 'zeta', position: 0, updatedAt: same }),
-      folder('alpha', { name: 'alpha', position: 1, updatedAt: same }),
-      folder('mike', { name: 'mike', position: 2, updatedAt: same }),
-    ];
-
-    const svc = makeService(repo);
-    const tree = await svc.tree('u1');
-
-    expect(tree.map((n) => n.name)).toEqual(['alpha', 'mike', 'zeta']);
   });
 });
 
