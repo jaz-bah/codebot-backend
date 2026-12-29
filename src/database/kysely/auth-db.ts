@@ -19,6 +19,8 @@ export interface AuthBaseDB {
     emailVerified: boolean;
     image: string | null;
     username: string | null;
+    /** Server-only role ('user' | 'admin' | null for legacy rows). */
+    role: string | null;
     createdAt: Date;
     updatedAt: Date;
   } & Record<string, unknown>;

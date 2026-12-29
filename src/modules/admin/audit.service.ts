@@ -3,6 +3,27 @@ import { Repository } from 'typeorm';
 import { AuditLog } from '../../database/typeorm/entities/audit-log.entity';
 import { AppDataSource } from '../../database/typeorm/data-source';
 
+/** Escape LIKE wildcards in user input so `100%` does not match everything. */
+const escapeLike = (input: string): string => input.replace(/([%_\\])/g, '\\$1');
+
+/** One audit row as returned by the admin audit-log viewer. */
+export interface AuditLogRow {
+  id: string;
+  userId: string | null;
+  email: string | null;
+  action: string;
+  detail: Record<string, unknown> | null;
+  createdAt: Date;
+}
+
+export interface AuditLogPage {
+  items: AuditLogRow[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
 /**
  * Writes audit events into the DOMAIN-owned audit_log table (TypeORM, PRD D2).
  * Audit failures must NEVER break the auth flow: everything fails-safe.
@@ -71,5 +92,52 @@ export class AuditService implements OnModuleInit {
       .orderBy('a.createdAt', 'DESC')
       .take(limit)
       .getMany();
+  }
+
+  /**
+   * Admin audit-log viewer: newest-first, paginated and filterable by action,
+   * subject user id and free-text search over email + action. Fail-safe write
+   * guarantees do not apply here — a read failure surfaces to the caller.
+   */
+  async list(params: {
+    page?: number;
+    limit?: number;
+    action?: string;
+    userId?: string;
+    search?: string;
+  }): Promise<AuditLogPage> {
+    const safePage = Math.max(Number(params.page) || 1, 1);
+    const safeLimit = Math.min(Math.max(Number(params.limit) || 20, 1), 100);
+
+    const repo = await this.ensureRepo();
+    const qb = repo.createQueryBuilder('a');
+    if (params.action) qb.andWhere('a.action = :action', { action: params.action });
+    if (params.userId) qb.andWhere('a.userId = :userId', { userId: params.userId });
+    if (params.search) {
+      const pattern = `%${escapeLike(params.search)}%`;
+      qb.andWhere("(a.email ILIKE :pattern ESCAPE '\\' OR a.action ILIKE :pattern ESCAPE '\\')", {
+        pattern,
+      });
+    }
+    qb.orderBy('a.createdAt', 'DESC')
+      .addOrderBy('a.id', 'DESC')
+      .skip((safePage - 1) * safeLimit)
+      .take(safeLimit);
+
+    const [rows, total] = await qb.getManyAndCount();
+    return {
+      items: rows.map((r) => ({
+        id: r.id,
+        userId: r.userId,
+        email: r.email,
+        action: r.action,
+        detail: r.detail ?? null,
+        createdAt: r.createdAt,
+      })),
+      total,
+      page: safePage,
+      limit: safeLimit,
+      totalPages: total === 0 ? 0 : Math.ceil(total / safeLimit),
+    };
   }
 }
