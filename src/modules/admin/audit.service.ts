@@ -33,10 +33,16 @@ export class AuditService implements OnModuleInit {
   private readonly logger = new Logger(AuditService.name);
   private repo: Repository<AuditLog> | null = null;
 
-  onModuleInit(): void {
-    this.ensureRepo().catch((e) =>
-      this.logger.warn(`audit repo init deferred: ${e instanceof Error ? e.message : String(e)}`),
-    );
+  async onModuleInit(): Promise<void> {
+    // Awaited so TypeORM finishes initializing (and runs pending migrations,
+    // e.g. the admin-plugin columns) before the HTTP server accepts requests.
+    try {
+      await this.ensureRepo();
+    } catch (e) {
+      this.logger.warn(
+        `audit repo init deferred: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
   }
 
   private async ensureRepo(): Promise<Repository<AuditLog>> {

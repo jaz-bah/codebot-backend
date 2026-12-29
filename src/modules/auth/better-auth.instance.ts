@@ -6,6 +6,7 @@ import { ensureUniqueUsername } from './username-generator';
 import { MailService } from '../mail/mail.service';
 import { buildSocialProviders } from './social-providers';
 import { promoteAdminUsers, shouldPromote } from '../admin/admin-promote';
+import { assertSignupsEnabled } from '../system-settings/signup-policy';
 
 export interface BetterAuthDeps {
   config: AppConfig;
@@ -27,7 +28,7 @@ export async function buildAuth({ config, mail }: BetterAuthDeps) {
   // better-auth (and its plugins/adapters) are ESM-only. A static import would
   // compile to require() under CommonJS and crash on Vercel with
   // ERR_REQUIRE_ESM, so load them through a real dynamic import().
-  const [{ betterAuth }, { username }, { kyselyAdapter }] = await Promise.all([
+  const [{ betterAuth }, { username, admin }, { kyselyAdapter }] = await Promise.all([
     importEsm<typeof import('better-auth')>('better-auth'),
     importEsm<typeof import('better-auth/plugins')>('better-auth/plugins'),
     importEsm<typeof import('@better-auth/kysely-adapter')>(
@@ -113,6 +114,17 @@ export async function buildAuth({ config, mail }: BetterAuthDeps) {
       // single additive column (user.username) — pass the same flag to
       // usernameClient() on the client side.
       username({ displayUsername: false }),
+      // Admin plugin: powers "view as user" impersonation. Only endpoints the
+      // backend explicitly calls are used (impersonateUser / stopImpersonating);
+      // the plugin's own /api/auth/admin/* routes stay unreachable because the
+      // frontend proxies only /api/** it needs, and our Nest routes enforce
+      // AdminGuard + explicit consent + audit. Admin targets stay forbidden by
+      // the plugin's default adminRoles check (defense in depth).
+      admin({
+        defaultRole: 'user',
+        adminRoles: ['admin'],
+        impersonationSessionDuration: 60 * 30, // 30 minutes
+      }),
     ],
 
     socialProviders: buildSocialProviders(config.oauth),
@@ -135,6 +147,10 @@ export async function buildAuth({ config, mail }: BetterAuthDeps) {
       user: {
         create: {
           before: async (user, ctx) => {
+            // Admin sign-up toggle: when disabled, user creation throws a
+            // BetterAuth APIError (403 SIGNUPS_DISABLED). Outside the
+            // username try/catch below so the error is never swallowed.
+            await assertSignupsEnabled();
             try {
               const candidate = user as {
                 email?: string | null;

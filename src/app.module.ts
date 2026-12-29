@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
-import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { configuration } from './config/configuration';
 import { APP_CONFIG } from './config/app-config.token';
 import { AppConfig } from './config/configuration';
@@ -26,8 +26,11 @@ import { SearchModule } from './modules/search/search.module';
 import { ProfileModule } from './modules/profile/profile.module';
 import { ChatModule } from './modules/chat/chat.module';
 import { PostsModule } from './modules/posts/posts.module';
+import { SystemSettingsModule } from './modules/system-settings/system-settings.module';
 import { BetterAuthSessionGuard } from './common/guards/better-auth-session.guard';
 import { AdminGuard } from './common/guards/admin.guard';
+import { AppThrottlerGuard } from './common/guards/app-throttler.guard';
+import { MaintenanceGuard } from './common/guards/maintenance.guard';
 
 @Module({
   imports: [
@@ -46,6 +49,7 @@ import { AdminGuard } from './common/guards/admin.guard';
       ],
     }),
     AppConfigModule,
+    SystemSettingsModule,
     MailModule,
     AuthModule,
     AdminModule,
@@ -67,8 +71,12 @@ import { AdminGuard } from './common/guards/admin.guard';
     PostsModule,
   ],
   providers: [
-    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    // Order matters: session first (attaches authUser for the guards below),
+    // then throttling (dynamic override + abuse alerts), then maintenance
+    // (needs authUser.role to let admins through while maintenance is ON).
     { provide: APP_GUARD, useClass: BetterAuthSessionGuard },
+    { provide: APP_GUARD, useClass: AppThrottlerGuard },
+    { provide: APP_GUARD, useClass: MaintenanceGuard },
     // AdminGuard is per-controller (needs Reflector + AuditService + @Roles)
   ],
 })

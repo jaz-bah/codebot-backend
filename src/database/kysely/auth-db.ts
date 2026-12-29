@@ -21,6 +21,10 @@ export interface AuthBaseDB {
     username: string | null;
     /** Server-only role ('user' | 'admin' | null for legacy rows). */
     role: string | null;
+    /** BetterAuth admin-plugin columns (migration 1745100000000). */
+    banned?: boolean | null;
+    banReason?: string | null;
+    banExpires?: Date | null;
     createdAt: Date;
     updatedAt: Date;
   } & Record<string, unknown>;
@@ -33,6 +37,8 @@ export interface AuthBaseDB {
     updatedAt: Date;
     ipAddress: string | null;
     userAgent: string | null;
+    /** Set by the BetterAuth admin plugin when an admin is impersonating this user. */
+    impersonatedBy?: string | null;
   } & Record<string, unknown>;
   account: { id: string; userId: string; providerId: string; accountId: string } & Record<string, unknown>;
 }

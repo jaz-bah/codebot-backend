@@ -1,4 +1,9 @@
-import { AdminService, fillSignupDays } from '../src/modules/admin/admin.service';
+import {
+  AdminService,
+  extractSetCookies,
+  fillDayRange,
+  fillSignupDays,
+} from '../src/modules/admin/admin.service';
 import type { AuthenticatedUser } from '../src/common/decorators/current-user.decorator';
 
 /**
@@ -237,6 +242,20 @@ function make(opts: { kysely?: unknown[]; repos?: FakeRepo[]; ds?: FakeDS } = {}
     api: {
       sendVerificationEmail: jest.fn(async () => ({ status: true })),
       requestPasswordReset: jest.fn(async () => ({ status: true })),
+      impersonateUser: jest.fn(async () => ({
+        headers: cookieHeaders([
+          'better-auth.session_token=imp-token; Path=/; HttpOnly',
+          'admin_session=parked-admin; Path=/; HttpOnly',
+        ]),
+        response: {
+          session: { id: 'imp-sess', expiresAt: new Date('2026-12-29T13:00:00.000Z') },
+          user: { name: 'Target User', email: 'target@example.com' },
+        },
+      })),
+      stopImpersonating: jest.fn(async () => ({
+        headers: cookieHeaders(['better-auth.session_token=admin-token; Path=/; HttpOnly']),
+        response: { user: { id: 'admin-1', email: 'admin@example.com' } },
+      })),
     },
   };
   const config = {
@@ -256,6 +275,62 @@ function make(opts: { kysely?: unknown[]; repos?: FakeRepo[]; ds?: FakeDS } = {}
 /** Collect a builder's recorded calls by method name. */
 const callsOf = (builder: FakeQb, method: string): unknown[][] =>
   builder.calls.filter((c) => c.method === method).map((c) => c.args);
+
+/** Minimal Web Headers stand-in exposing Node 20+'s getSetCookie(). */
+const cookieHeaders = (cookies: string[]): Headers =>
+  ({
+    getSetCookie: () => cookies,
+    get: (name: string) =>
+      name.toLowerCase() === 'set-cookie' ? cookies.join(', ') : null,
+  }) as unknown as Headers;
+
+const REQUEST_HEADERS = new Headers({ cookie: 'better-auth.session_token=admin-token' });
+const TARGET_REF = {
+  id: TARGET_ID,
+  email: 'target@example.com',
+  name: 'Target User',
+  role: 'user',
+  emailVerified: true,
+};
+const IMPERSONATED_ACTOR: AuthenticatedUser = {
+  ...ACTOR,
+  id: TARGET_ID,
+  email: 'target@example.com',
+  name: 'Target User',
+  role: 'user',
+};
+
+describe('fillDayRange', () => {
+  it('fills an arbitrary-length continuous UTC window ending on now', () => {
+    const out = fillDayRange(
+      [
+        { day: '2026-12-29', count: '2' },
+        { day: '2026-12-25', count: 4 },
+      ],
+      7,
+      new Date('2026-12-29T18:30:00Z'),
+    );
+    expect(out).toHaveLength(7);
+    expect(out[0]).toEqual({ date: '2026-12-23', count: 0 });
+    expect(out[2]).toEqual({ date: '2026-12-25', count: 4 });
+    expect(out[6]).toEqual({ date: '2026-12-29', count: 2 });
+    expect(fillDayRange([], 90, new Date('2026-12-29T00:00:00Z'))).toHaveLength(90);
+    expect(fillDayRange([], 0, new Date('2026-12-29T00:00:00Z'))).toHaveLength(1);
+  });
+});
+
+describe('extractSetCookies', () => {
+  it('prefers getSetCookie() and falls back to the combined header', () => {
+    expect(extractSetCookies(cookieHeaders(['a=1', 'b=2']))).toEqual(['a=1', 'b=2']);
+    const combined = {
+      get: (name: string) =>
+        name.toLowerCase() === 'set-cookie' ? 'a=1; Path=/, b=2; Path=/' : null,
+    } as unknown as Headers;
+    expect(extractSetCookies(combined)).toEqual(['a=1; Path=/, b=2; Path=/']);
+    expect(extractSetCookies(undefined)).toEqual([]);
+    expect(extractSetCookies(new Headers())).toEqual([]);
+  });
+});
 
 describe('fillSignupDays', () => {
   it('zero-fills a continuous 30-day UTC window ending on now', () => {
@@ -315,6 +390,8 @@ describe('AdminService — stats', () => {
     });
     expect(stats.signupsByDay).toHaveLength(30);
     expect(stats.signupsByDay[29]).toEqual({ date: today, count: 2 });
+    // fillSignupDays delegates to the generic fillDayRange helper.
+    expect(fillSignupDays([{ day: today, count: 2 }], new Date())).toEqual(stats.signupsByDay);
     // Domain query counts every table incl. artboard in one round-trip.
     expect(ds.queryCalls[0].sql).toContain('FROM "post"');
     expect(ds.queryCalls[0].sql).toContain('FROM "artboard"');
@@ -454,6 +531,7 @@ describe('AdminService — userDetail', () => {
       nickname: 'cbabcde',
       providers: ['credential', 'github'],
       isSelf: false,
+      canImpersonate: true,
       envAdmin: false,
     });
     expect(detail?.counts.artboards).toBe(5);
@@ -480,6 +558,25 @@ describe('AdminService — userDetail', () => {
     // per-user content counts query
     expect(ds.queryCalls[0].sql).toContain('"user_id" = $1');
     expect(ds.queryCalls[0].sql).toContain('"artboard"');
+  });
+
+  it('forbids impersonation for admin targets and for the actor themselves', async () => {
+    const adminDs = new FakeDS([new FakeRepo('Profile')]);
+    adminDs.queryQueue = [[CONTENT_ROW], [], [{ cnt: 0 }]];
+    const adminDetail = await make({
+      kysely: [{ ...USER_DB_ROW, role: 'admin' }, [], []],
+      ds: adminDs,
+    }).svc.userDetail(TARGET_ID, ACTOR);
+    expect(adminDetail?.canImpersonate).toBe(false);
+
+    const selfDs = new FakeDS([new FakeRepo('Profile')]);
+    selfDs.queryQueue = [[CONTENT_ROW], [], [{ cnt: 0 }]];
+    const selfDetail = await make({
+      kysely: [{ ...USER_DB_ROW, id: ACTOR.id }, [], []],
+      ds: selfDs,
+    }).svc.userDetail(ACTOR.id, ACTOR);
+    expect(selfDetail?.isSelf).toBe(true);
+    expect(selfDetail?.canImpersonate).toBe(false);
   });
 
   it('flags envAdmin when the email is in ADMIN_EMAIL', async () => {
@@ -746,6 +843,29 @@ describe('AdminService — post moderation', () => {
     expect(countCall.params).toEqual(['todo', '%todo%']);
   });
 
+  it('filters posts by authorId (user detail -> filtered moderation deep link)', async () => {
+    const ds = new FakeDS();
+    ds.queryQueue = [[POST_DB_ROW], [{ cnt: 1 }]];
+    const { svc } = make({ ds });
+
+    const page = await svc.listPosts({ authorId: '  target-1  ', page: 1, limit: 10 });
+
+    expect(page.total).toBe(1);
+    expect(ds.queryCalls[0].sql).toContain('p.user_id = $1');
+    expect(ds.queryCalls[0].params).toEqual(['target-1', 10, 0]);
+    expect(ds.queryCalls[1].sql).toContain('p.user_id = $1');
+    expect(ds.queryCalls[1].params).toEqual(['target-1']);
+  });
+
+  it('treats a blank authorId as no filter', async () => {
+    const ds = new FakeDS();
+    ds.queryQueue = [[], [{ cnt: 0 }]];
+    const { svc } = make({ ds });
+    await svc.listPosts({ authorId: '   ', page: 1, limit: 10 });
+    expect(ds.queryCalls[0].sql).not.toContain('p.user_id =');
+    expect(ds.queryCalls[0].params).toEqual([10, 0]);
+  });
+
   it('404s removing an unknown post and never deletes', async () => {
     const postRepo = new FakeRepo('Post');
     const ds = new FakeDS([postRepo]);
@@ -792,5 +912,155 @@ describe('AdminService — post moderation', () => {
         resourceId: POST_DB_ROW.resourceId,
       },
     });
+  });
+});
+
+describe('AdminService — startImpersonation', () => {
+  it('requires explicit consent before touching BetterAuth', async () => {
+    const { svc, db, auth, audit } = make({ kysely: [] });
+    await expect(
+      svc.startImpersonation(ACTOR, TARGET_ID, REQUEST_HEADERS, false),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(db.builders).toHaveLength(0);
+    expect(auth.api.impersonateUser).not.toHaveBeenCalled();
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('blocks impersonating yourself', async () => {
+    const { svc, auth } = make({ kysely: [] });
+    await expect(
+      svc.startImpersonation(ACTOR, ACTOR.id, REQUEST_HEADERS, true),
+    ).rejects.toMatchObject({ status: 400, message: 'You cannot impersonate yourself' });
+    expect(auth.api.impersonateUser).not.toHaveBeenCalled();
+  });
+
+  it('404s for an unknown target user', async () => {
+    const { svc, auth, audit } = make({ kysely: [undefined] });
+    await expect(
+      svc.startImpersonation(ACTOR, 'missing', REQUEST_HEADERS, true),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(auth.api.impersonateUser).not.toHaveBeenCalled();
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('blocks impersonating admin accounts', async () => {
+    const { svc, auth, audit } = make({
+      kysely: [{ ...TARGET_REF, role: 'admin' }],
+    });
+    await expect(
+      svc.startImpersonation(ACTOR, TARGET_ID, REQUEST_HEADERS, true),
+    ).rejects.toMatchObject({ status: 400, message: 'Admin accounts cannot be impersonated' });
+    expect(auth.api.impersonateUser).not.toHaveBeenCalled();
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('starts the BetterAuth session, returns Set-Cookie values and audits the start', async () => {
+    const { svc, auth, audit } = make({ kysely: [TARGET_REF] });
+
+    const out = await svc.startImpersonation(ACTOR, TARGET_ID, REQUEST_HEADERS, true);
+
+    expect(auth.api.impersonateUser).toHaveBeenCalledWith({
+      body: { userId: TARGET_ID },
+      headers: REQUEST_HEADERS,
+      returnHeaders: true,
+    });
+    expect(out).toEqual({
+      userId: TARGET_ID,
+      userName: 'Target User',
+      userEmail: 'target@example.com',
+      expiresAt: '2026-12-29T13:00:00.000Z',
+      cookies: [
+        'better-auth.session_token=imp-token; Path=/; HttpOnly',
+        'admin_session=parked-admin; Path=/; HttpOnly',
+      ],
+    });
+    expect(audit.log).toHaveBeenCalledWith({
+      userId: TARGET_ID,
+      email: 'target@example.com',
+      action: 'ADMIN_IMPERSONATION_STARTED',
+      detail: {
+        actorId: ACTOR.id,
+        actorEmail: ACTOR.email,
+        targetUserId: TARGET_ID,
+        targetEmail: 'target@example.com',
+        sessionId: 'imp-sess',
+        expiresAt: '2026-12-29T13:00:00.000Z',
+      },
+    });
+  });
+
+  it('maps BetterAuth failures to 400 and does not audit', async () => {
+    const { svc, auth, audit } = make({ kysely: [TARGET_REF] });
+    auth.api.impersonateUser.mockRejectedValueOnce(new Error('Forbidden'));
+    await expect(
+      svc.startImpersonation(ACTOR, TARGET_ID, REQUEST_HEADERS, true),
+    ).rejects.toMatchObject({ status: 400, message: 'Forbidden' });
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('rejects when BetterAuth returned no session cookies (session not established)', async () => {
+    const { svc, auth, audit } = make({ kysely: [TARGET_REF] });
+    auth.api.impersonateUser.mockResolvedValueOnce({
+      headers: cookieHeaders([]),
+      response: { session: { id: 'imp-sess' }, user: { name: 'Target User' } },
+    } as never);
+    await expect(
+      svc.startImpersonation(ACTOR, TARGET_ID, REQUEST_HEADERS, true),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+});
+
+describe('AdminService — stopImpersonation', () => {
+  it('restores the admin session, returns cookies and audits with the admin as actor', async () => {
+    const { svc, auth, audit } = make({ kysely: [] });
+
+    const out = await svc.stopImpersonation(IMPERSONATED_ACTOR, ACTOR.id, REQUEST_HEADERS);
+
+    expect(auth.api.stopImpersonating).toHaveBeenCalledWith({
+      headers: REQUEST_HEADERS,
+      returnHeaders: true,
+    });
+    expect(out).toEqual({
+      stopped: true,
+      cookies: ['better-auth.session_token=admin-token; Path=/; HttpOnly'],
+    });
+    expect(audit.log).toHaveBeenCalledWith({
+      userId: TARGET_ID,
+      email: 'target@example.com',
+      action: 'ADMIN_IMPERSONATION_STOPPED',
+      detail: {
+        actorId: ACTOR.id,
+        actorEmail: 'admin@example.com',
+        targetUserId: TARGET_ID,
+        targetEmail: 'target@example.com',
+      },
+    });
+  });
+
+  it('falls back to the auth user row for the admin email when the response omits it', async () => {
+    const { svc, auth, audit } = make({ kysely: [{ email: 'admin@example.com' }] });
+    auth.api.stopImpersonating.mockResolvedValueOnce({
+      headers: cookieHeaders(['better-auth.session_token=admin-token; Path=/']),
+      response: {},
+    } as never);
+
+    await svc.stopImpersonation(IMPERSONATED_ACTOR, ACTOR.id, REQUEST_HEADERS);
+
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'ADMIN_IMPERSONATION_STOPPED',
+        detail: expect.objectContaining({ actorId: ACTOR.id, actorEmail: 'admin@example.com' }),
+      }),
+    );
+  });
+
+  it('maps BetterAuth failures to 400 and does not audit', async () => {
+    const { svc, auth, audit } = make({ kysely: [] });
+    auth.api.stopImpersonating.mockRejectedValueOnce(new Error('Failed to find admin session'));
+    await expect(
+      svc.stopImpersonation(IMPERSONATED_ACTOR, ACTOR.id, REQUEST_HEADERS),
+    ).rejects.toMatchObject({ status: 400, message: 'Failed to find admin session' });
+    expect(audit.log).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
-import type { ObjectSchema } from 'joi';
+import type { Schema } from 'joi';
 
 /**
  * Request validation with joi — the validation library this project already
@@ -12,7 +12,7 @@ import type { ObjectSchema } from 'joi';
  */
 @Injectable()
 export class JoiValidationPipe implements PipeTransform {
-  constructor(private readonly schema: ObjectSchema) {}
+  constructor(private readonly schema: Schema) {}
 
   transform(value: unknown): unknown {
     const { error, value: validated } = this.schema.validate(value, {

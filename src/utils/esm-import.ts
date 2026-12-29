@@ -19,6 +19,7 @@ export const importEsm = new Function(
  */
 function traceEsmSpecifiers(): void {
   require.resolve('better-auth');
+  require.resolve('better-auth/api');
   require.resolve('better-auth/node');
   require.resolve('better-auth/plugins');
   require.resolve('@better-auth/kysely-adapter');

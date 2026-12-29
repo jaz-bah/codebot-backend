@@ -138,6 +138,8 @@ export interface AdminUserDetail extends AdminUserRow {
   recentPosts: AdminPostRow[];
   recentAuditLogs: AuditLogRow[];
   isSelf: boolean;
+  /** True when an admin may "view as" this user (not self, not an admin). */
+  canImpersonate: boolean;
   /** Email is listed in ADMIN_EMAIL -> re-promoted automatically on next login. */
   envAdmin: boolean;
 }
@@ -185,24 +187,53 @@ const toContentCounts = (row: Record<string, unknown> | undefined): AdminContent
 };
 
 /**
- * Zero-fill a grouped signup result into a continuous 30-day series ending on
- * `now`'s UTC day. Pure so it is unit-testable without a DB.
+ * Zero-fill a grouped daily result (`{ day: 'YYYY-MM-DD', count }`) into a
+ * continuous UTC series of `days` entries ending on `now`'s UTC day. Pure so
+ * it is unit-testable without a DB; shared by the signup series and the
+ * engagement analytics series.
  */
-export function fillSignupDays(
+export function fillDayRange(
   rows: ReadonlyArray<{ day: unknown; count: unknown }>,
+  days: number,
   now: Date = new Date(),
 ): AdminSignupDay[] {
+  const safeDays = Math.max(1, Math.floor(days));
   const byDay = new Map<string, number>();
   for (const r of rows) byDay.set(String(r.day), cast(r.count));
   const cursor = startOfUtcDay(now);
-  cursor.setUTCDate(cursor.getUTCDate() - 29);
+  cursor.setUTCDate(cursor.getUTCDate() - (safeDays - 1));
   const out: AdminSignupDay[] = [];
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < safeDays; i++) {
     const date = cursor.toISOString().slice(0, 10);
     out.push({ date, count: byDay.get(date) ?? 0 });
     cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
   return out;
+}
+
+/** Zero-fill a grouped signup result into a continuous 30-day series. */
+export function fillSignupDays(
+  rows: ReadonlyArray<{ day: unknown; count: unknown }>,
+  now: Date = new Date(),
+): AdminSignupDay[] {
+  return fillDayRange(rows, 30, now);
+}
+
+/** BetterAuth `returnHeaders: true` calls resolve to `{ headers, response }`. */
+interface AuthCallResult<T> {
+  headers?: Headers;
+  response?: T;
+}
+
+/** Read every Set-Cookie value from a Web Headers object (Node 20+ aware). */
+export function extractSetCookies(headers: Headers | undefined): string[] {
+  if (!headers) return [];
+  const withCookies = headers as Headers & { getSetCookie?: () => string[] };
+  if (typeof withCookies.getSetCookie === 'function') {
+    return withCookies.getSetCookie();
+  }
+  const single = typeof headers.get === 'function' ? headers.get('set-cookie') : null;
+  return single ? [single] : [];
 }
 
 /** Raw shape of one admin post row (author joined live from the auth table). */
@@ -550,6 +581,11 @@ export class AdminService {
 
     const now = new Date();
     const envAdmins = (this.config.adminEmails ?? []).map((e) => e.trim().toLowerCase());
+    const isSelf = actor.id === id;
+    const targetRoles = (row.role ?? 'user')
+      .split(',')
+      .map((r) => r.trim())
+      .filter(Boolean);
     return {
       ...row,
       nickname: profile?.nickname ?? null,
@@ -565,7 +601,8 @@ export class AdminService {
       providers: providers.map((p) => String(p.providerId)),
       recentPosts: recentPosts.items,
       recentAuditLogs: recentAudit.items,
-      isSelf: actor.id === id,
+      isSelf,
+      canImpersonate: !isSelf && !targetRoles.includes('admin'),
       envAdmin: envAdmins.includes(row.email.trim().toLowerCase()),
     };
   }
@@ -744,6 +781,141 @@ export class AdminService {
     return { sent: true, email: target.email };
   }
 
+  /* ---------------------------------------------------------------- */
+  /* Impersonation ("view as user")                                    */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * POST /admin/users/:id/impersonate — starts a BetterAuth impersonation
+   * session (spans two sessions: the admin session is parked in the signed
+   * `admin_session` cookie while the browser becomes the target user).
+   * Requires explicit consent, blocks self + admin targets, and returns the
+   * Set-Cookie headers the controller forwards to the browser.
+   */
+  async startImpersonation(
+    actor: AuthenticatedUser,
+    targetId: string,
+    headers: Headers,
+    consent: boolean,
+  ): Promise<{
+    userId: string;
+    userName: string;
+    userEmail: string;
+    expiresAt: string | null;
+    cookies: string[];
+  }> {
+    if (consent !== true) {
+      throw new BadRequestException('Explicit consent is required to start impersonation');
+    }
+    if (actor.id === targetId) {
+      throw new BadRequestException('You cannot impersonate yourself');
+    }
+    const target = await this.findAuthUser(targetId);
+    if (!target) throw new NotFoundException(`User ${targetId} not found`);
+    const roles = (target.role ?? 'user')
+      .split(',')
+      .map((r) => r.trim())
+      .filter(Boolean);
+    if (roles.includes('admin')) {
+      throw new BadRequestException('Admin accounts cannot be impersonated');
+    }
+
+    let result: AuthCallResult<{
+      session?: { id?: string; expiresAt?: Date | string };
+      user?: { name?: string; email?: string };
+    }>;
+    try {
+      result = (await this.auth.api.impersonateUser({
+        body: { userId: targetId },
+        headers,
+        returnHeaders: true,
+      })) as unknown as typeof result;
+    } catch (e) {
+      throw new BadRequestException(
+        e instanceof Error ? e.message : 'Could not start impersonation',
+      );
+    }
+
+    const cookies = extractSetCookies(result.headers);
+    if (cookies.length === 0) {
+      throw new BadRequestException('Impersonation session could not be established');
+    }
+    const session = result.response?.session;
+    const expiresAt = session?.expiresAt ? new Date(session.expiresAt).toISOString() : null;
+
+    await this.audit.log({
+      userId: targetId,
+      email: target.email,
+      action: 'ADMIN_IMPERSONATION_STARTED',
+      detail: {
+        actorId: actor.id,
+        actorEmail: actor.email,
+        targetUserId: targetId,
+        targetEmail: target.email,
+        sessionId: session?.id ?? null,
+        expiresAt,
+      },
+    });
+    return {
+      userId: targetId,
+      userName: target.name,
+      userEmail: target.email,
+      expiresAt,
+      cookies,
+    };
+  }
+
+  /**
+   * POST /admin/impersonation/stop — ends the impersonation session and
+   * restores the admin's parked session. `actor` is the currently viewed
+   * (impersonated) user; `impersonatedBy` is the admin who started it.
+   */
+  async stopImpersonation(
+    actor: AuthenticatedUser,
+    impersonatedBy: string,
+    headers: Headers,
+  ): Promise<{ stopped: true; cookies: string[] }> {
+    let result: AuthCallResult<{ user?: { id?: string; email?: string } }>;
+    try {
+      result = (await this.auth.api.stopImpersonating({
+        headers,
+        returnHeaders: true,
+      } as never)) as unknown as typeof result;
+    } catch (e) {
+      throw new BadRequestException(
+        e instanceof Error ? e.message : 'Could not stop impersonation',
+      );
+    }
+
+    const cookies = extractSetCookies(result.headers);
+    let adminEmail: string | null = result.response?.user?.email ?? null;
+    if (!adminEmail) {
+      try {
+        const admin = await this.db
+          .selectFrom('user')
+          .select(['email'])
+          .where('id', '=', impersonatedBy)
+          .executeTakeFirst();
+        adminEmail = admin ? String(admin.email) : null;
+      } catch {
+        adminEmail = null;
+      }
+    }
+
+    await this.audit.log({
+      userId: actor.id,
+      email: actor.email,
+      action: 'ADMIN_IMPERSONATION_STOPPED',
+      detail: {
+        actorId: impersonatedBy,
+        actorEmail: adminEmail,
+        targetUserId: actor.id,
+        targetEmail: actor.email,
+      },
+    });
+    return { stopped: true, cookies };
+  }
+
   private frontendBase(): string {
     return this.config.frontendUrl.replace(/\/+$/, '');
   }
@@ -773,6 +945,7 @@ export class AdminService {
     const safeLimit = Math.min(Math.max(Number(query.limit) || 20, 1), 100);
     return this.queryPostsPage(
       {
+        authorId: query.authorId?.trim() || undefined,
         resourceType: query.resourceType,
         search: query.search?.trim() || undefined,
       },
