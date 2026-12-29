@@ -18,15 +18,16 @@ export interface AbuseAlertEntry {
  * access denials lives in `audit_log` (ACCESS_DENIED); this captures Nest
  * throttler hits which are not written to the DB per request.
  */
+/** Maximum entries kept in the ring buffer. */
+const MAX_ABUSE_ALERT_ENTRIES = 50;
+
 @Injectable()
 export class AbuseAlertService {
-  private readonly maxEntries: number;
+  // Plain constant (NOT a constructor parameter): Nest inspects constructor
+  // metadata and would try to inject a `Number` token, crashing app bootstrap.
+  private readonly maxEntries = MAX_ABUSE_ALERT_ENTRIES;
   private readonly entries: AbuseAlertEntry[] = [];
   private total = 0;
-
-  constructor(maxEntries = 50) {
-    this.maxEntries = Math.max(1, maxEntries);
-  }
 
   record(entry: AbuseAlertEntry): void {
     this.total += 1;

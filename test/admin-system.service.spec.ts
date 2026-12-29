@@ -77,7 +77,7 @@ function make() {
     getThrottleOverride: jest.fn(async (): Promise<unknown> => null),
     setThrottleOverride: jest.fn(async (): Promise<unknown> => ({ from: null, to: null })),
   };
-  const alerts = new AbuseAlertService(50);
+  const alerts = new AbuseAlertService();
   const svc = new AdminSystemService(
     db as never,
     ds as never,
